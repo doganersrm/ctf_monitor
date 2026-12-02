@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bağımlılıkları kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb shellcheck iproute2
+
+      - name: Testleri çalıştır
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin
+        run: bash test.sh
