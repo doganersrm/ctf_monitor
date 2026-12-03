@@ -13,6 +13,7 @@ chmod +x install.sh test.sh src/ctfmon src/ctf_vpn_overlay.py src/ctfmon_core.py
 PASS=0
 FAIL=0
 SKIP=0
+OUT="$(mktemp)"
 
 ok()   { echo "   ✅ $*"; PASS=$((PASS + 1)); }
 bad()  { echo "   ❌ $*"; FAIL=$((FAIL + 1)); }
@@ -21,7 +22,7 @@ skip() { echo "   ⏭  $*"; SKIP=$((SKIP + 1)); }
 check() {
     # check "<açıklama>" komut...
     local desc="$1"; shift
-    if "$@" >/tmp/ctfmon_test_out 2>&1; then ok "$desc"; else bad "$desc"; sed 's/^/      /' /tmp/ctfmon_test_out; fi
+    if "$@" >"$OUT" 2>&1; then ok "$desc"; else bad "$desc"; sed 's/^/      /' "$OUT"; fi
 }
 
 SHELL_FILES=(install.sh src/ctfmon test.sh)
@@ -47,7 +48,7 @@ echo ""
 
 # Testler gerçek HOME'a dokunmasın
 SANDBOX="$(mktemp -d)"
-trap 'rm -rf "$SANDBOX"; rm -f /tmp/ctfmon_test_out' EXIT
+trap 'rm -rf "$SANDBOX"; rm -f "$OUT"' EXIT
 export HOME="$SANDBOX/home"
 mkdir -p "$HOME"
 touch "$HOME/.bashrc"
@@ -97,9 +98,13 @@ if command -v xvfb-run >/dev/null 2>&1 \
     && python3 -c "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
     echo '{"target_ip": "10.10.11.202"}' > "$CFG"
     # 7 sn çalışsın: en az bir periyodik güncelleme tetiklenir; çökmeden ayakta kalmalı (timeout → 124)
-    xvfb-run -a timeout 7 python3 src/ctf_vpn_overlay.py >"$SANDBOX/overlay.log" 2>&1
+    # NO_AT_BRIDGE=1: Xvfb'de erişilebilirlik (AT-SPI) servisi yok; GTK'nin zararsız
+    # "dbind-WARNING ... AT-SPI" uyarısını basmasını engeller.
+    NO_AT_BRIDGE=1 xvfb-run -a timeout 7 python3 src/ctf_vpn_overlay.py >"$SANDBOX/overlay.log" 2>&1
     rc=$?
-    if [ "$rc" -eq 124 ] && grep -q "başlatıldı" "$SANDBOX/overlay.log" && ! grep -qiE "traceback|warning|critical" "$SANDBOX/overlay.log"; then
+    # Yedek önlem: yine de basılırsa AT-SPI/dbind satırlarını uyarı taramasından çıkar
+    if [ "$rc" -eq 124 ] && grep -q "başlatıldı" "$SANDBOX/overlay.log" \
+        && ! grep -viE "dbind-WARNING|AT-SPI" "$SANDBOX/overlay.log" | grep -qiE "traceback|warning|critical"; then
         ok "overlay açılıp çalışmaya devam etti"
     else
         bad "overlay çöktü (çıkış kodu $rc)"
