@@ -4,7 +4,7 @@ set -u
 
 REPO_SLUG="doganersrm/ctf_monitor"
 REF="${CTFMON_REF:-main}"
-RAW_BASE="https://raw.githubusercontent.com/$REPO_SLUG/$REF"
+RAW_BASE="${CTFMON_RAW_BASE:-https://raw.githubusercontent.com/$REPO_SLUG/$REF}"
 
 # Programın gerçek konumu (BIN_DIR'deki symlink üzerinden de çalışır)
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -107,39 +107,139 @@ cmd_stop() {
 # Komutlar
 # --------------------------------------------------------------------------- #
 
+# Çalışan overlay'e config'i hemen yeniden okumasını söyler (yoksa sessizce geçer).
+signal_overlay() {
+    local pid
+    pid="$(overlay_pid)"
+    [ -n "$pid" ] && kill -"${1:-USR1}" "$pid" 2>/dev/null
+    return 0
+}
+
+usage_target() {
+    echo -e "${RED}✗ Kullanım: ctfmon target [-u <IP>] [-n <HOSTNAME>]... [--hosts] | --clear | --history${NC}" >&2
+    return 1
+}
+
 cmd_target() {
-    case "${1:-}" in
-        -u|--set)
-            if [ -z "${2:-}" ]; then
-                echo -e "${RED}✗ Kullanım: ctfmon target -u <IP>${NC}" >&2
-                return 1
-            fi
-            local ip
-            if ! ip="$(core set-target "$2")"; then
-                echo -e "${RED}✗ Geçersiz IP adresi: $2${NC}" >&2
-                return 1
-            fi
-            echo -e "${GREEN}✓ Hedef IP: ${YELLOW}$ip${NC}"
-            ;;
-        -c|--clear)
-            core clear-target || return 1
-            echo -e "${GREEN}✓ Hedef IP temizlendi${NC}"
-            ;;
-        "")
-            local target
-            target="$(core get target)"
-            if [ -n "$target" ]; then
-                echo "$target"
-            else
-                echo -e "${YELLOW}Hedef IP ayarlı değil${NC}" >&2
-                return 1
-            fi
-            ;;
-        *)
-            echo -e "${RED}✗ Kullanım: ctfmon target [-u <IP> | --clear]${NC}" >&2
+    local ip="" clear=0 history=0 hosts=0 out
+    local names=()
+    if [ $# -eq 0 ]; then
+        local target
+        target="$(core get target)"
+        if [ -z "$target" ]; then
+            echo -e "${YELLOW}Hedef IP ayarlı değil${NC}" >&2
             return 1
-            ;;
+        fi
+        echo "$target"
+        local names_line
+        names_line="$(core get names)"
+        if [ -n "$names_line" ]; then echo "$names_line"; fi
+        return 0
+    fi
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -u|--set)   [ -n "${2:-}" ] || { usage_target; return 1; }; ip="$2"; shift 2 ;;
+            -n|--name)  [ -n "${2:-}" ] || { usage_target; return 1; }; names+=("$2"); shift 2 ;;
+            --hosts)    hosts=1; shift ;;
+            -c|--clear) clear=1; shift ;;
+            --history)  history=1; shift ;;
+            *)          usage_target; return 1 ;;
+        esac
+    done
+
+    if [ "$history" -eq 1 ]; then
+        out="$(core history)"
+        if [ -z "$out" ]; then echo -e "${YELLOW}Geçmiş boş${NC}"; else echo "$out"; fi
+        return 0
+    fi
+    if [ "$clear" -eq 1 ]; then
+        core clear-target || return 1
+        signal_overlay
+        echo -e "${GREEN}✓ Hedef temizlendi${NC}"
+        return 0
+    fi
+    if [ -n "$ip" ]; then
+        out="$(core set-target "$ip" "${names[@]}")" || return 1
+        signal_overlay
+        echo -e "${GREEN}✓ Hedef: ${YELLOW}$out${NC}"
+    elif [ "${#names[@]}" -gt 0 ]; then
+        out="$(core add-names "${names[@]}")" || return 1
+        signal_overlay
+        echo -e "${GREEN}✓ Hedef: ${YELLOW}$out${NC}"
+    elif [ "$hosts" -eq 0 ]; then
+        usage_target
+        return 1
+    fi
+    if [ "$hosts" -eq 1 ]; then
+        cmd_hosts
+    fi
+}
+
+# Dosyaya yazmak için gerekiyorsa sudo kullanır. cp mevcut dosyanın sahibini ve
+# izinlerini korur.
+write_as_needed() {
+    # write_as_needed <kaynak> <hedef>
+    if [ -w "$2" ]; then
+        cat "$1" > "$2"
+    else
+        echo -e "${CYAN}$2 için sudo yetkisi gerekiyor...${NC}"
+        sudo cp "$1" "$2"
+    fi
+}
+
+cmd_hosts() {
+    local hosts_file="${CTFMON_HOSTS_FILE:-/etc/hosts}" mode=() tmp
+    case "${1:-}" in
+        "") ;;
+        --remove) mode=(--remove) ;;
+        *) echo -e "${RED}✗ Kullanım: ctfmon hosts [--remove]${NC}" >&2; return 1 ;;
     esac
+    tmp="$(mktemp)" || return 1
+    if ! core hosts-render "$hosts_file" "${mode[@]}" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if cmp -s "$tmp" "$hosts_file"; then
+        rm -f "$tmp"
+        echo -e "${GREEN}✓ $hosts_file zaten güncel${NC}"
+        return 0
+    fi
+    # Yedek: ilk değişiklikten önceki hâl korunur
+    if [ ! -e "$hosts_file.ctfmon.bak" ]; then
+        if [ -w "$(dirname "$hosts_file")" ]; then
+            cp "$hosts_file" "$hosts_file.ctfmon.bak"
+        else
+            sudo cp "$hosts_file" "$hosts_file.ctfmon.bak" || true
+        fi
+    fi
+    if ! write_as_needed "$tmp" "$hosts_file"; then
+        rm -f "$tmp"
+        echo -e "${RED}✗ $hosts_file yazılamadı${NC}" >&2
+        return 1
+    fi
+    rm -f "$tmp"
+    if [ "${#mode[@]}" -gt 0 ]; then
+        echo -e "${GREEN}✓ ctfmon kaydı $hosts_file dosyasından kaldırıldı${NC}"
+    else
+        echo -e "${GREEN}✓ $hosts_file güncellendi:${NC}"
+        grep '# ctfmon$' "$hosts_file" | sed 's/^/   /'
+    fi
+}
+
+cmd_config() {
+    core config "$@" || return 1
+    [ $# -ge 2 ] && signal_overlay
+    return 0
+}
+
+cmd_toggle() {
+    local pid
+    pid="$(overlay_pid)"
+    if [ -z "$pid" ]; then
+        echo -e "${YELLOW}⚠ Overlay çalışmıyor; başlatmak için: ctfmon start${NC}" >&2
+        return 1
+    fi
+    kill -USR2 "$pid"
 }
 
 cmd_iface() {
@@ -148,6 +248,7 @@ cmd_iface() {
         return 1
     fi
     core set-iface "$1" "$2" || return 1
+    signal_overlay
     if [ "$2" = "auto" ]; then
         echo -e "${GREEN}✓ ${1} arayüzü otomatik algılanacak${NC}"
     else
@@ -156,10 +257,18 @@ cmd_iface() {
 }
 
 cmd_status() {
-    local vpn_ip local_ip target_ip pid
+    case "${1:-}" in
+        --short) core status-short; return ;;
+        --json)  core status-json --check; return ;;
+        "") ;;
+        *) echo -e "${RED}✗ Kullanım: ctfmon status [--short | --json]${NC}" >&2; return 1 ;;
+    esac
+
+    local vpn_ip local_ip target_ip names pid reach
     vpn_ip="$(core get vpn)"
     local_ip="$(core get local)"
     target_ip="$(core get target)"
+    names="$(core get names)"
     pid="$(overlay_pid)"
 
     echo -e "${CYAN}╔════════════════════════════════════════╗${NC}"
@@ -168,7 +277,13 @@ cmd_status() {
     echo ""
     if [ -n "$vpn_ip" ]; then echo -e " 🔒 VPN:    ${GREEN}$vpn_ip${NC}"; else echo -e " 🔒 VPN:    ${RED}Bağlı değil${NC}"; fi
     if [ -n "$local_ip" ]; then echo -e " 💻 Local:  ${GREEN}$local_ip${NC}"; else echo -e " 💻 Local:  ${RED}--${NC}"; fi
-    if [ -n "$target_ip" ]; then echo -e " 🎯 Target: ${CYAN}$target_ip${NC}"; else echo -e " 🎯 Target: ${RED}--${NC}"; fi
+    if [ -n "$target_ip" ]; then
+        if core reachable "$target_ip"; then reach="${GREEN}◉ erişilebilir${NC}"; else reach="${RED}✕ yanıt yok${NC}"; fi
+        echo -e " 🎯 Target: ${CYAN}$target_ip${NC}  $reach"
+        [ -n "$names" ] && echo -e " 🏷  Host:   ${CYAN}$names${NC}"
+    else
+        echo -e " 🎯 Target: ${RED}--${NC}"
+    fi
     echo ""
     if [ -n "$pid" ]; then echo -e " ${GREEN}● Overlay çalışıyor (PID $pid)${NC}"; else echo -e " ${RED}○ Overlay çalışmıyor${NC}"; fi
     echo ""
@@ -249,18 +364,25 @@ usage() {
     echo -e "${CYAN}CTF VPN Monitor${NC} v$(local_version) - Kullanım:"
     cat <<'EOF'
 
-  ctfmon start                     Overlay'i başlat
-  ctfmon stop                      Overlay'i durdur
-  ctfmon restart                   Yeniden başlat
-  ctfmon status                    Durum göster
-  ctfmon target                    Mevcut hedef IP'yi yazdır
-  ctfmon target -u <IP>            Hedef IP ayarla
-  ctfmon target --clear            Hedef IP temizle
-  ctfmon iface <vpn|local> <ad>    Arayüzü sabitle (ör. tun1, wlp2s0); 'auto' = otomatik
-  ctfmon env                       Shell değişkenleri: eval "$(ctfmon env)"
-  ctfmon update [--force]          Yeni sürüm varsa güncelle
-  ctfmon uninstall                 Kaldır
-  ctfmon version                   Sürümü göster
+  ctfmon start | stop | restart         Overlay'i başlat / durdur / yeniden başlat
+  ctfmon toggle                         Overlay'i gizle / göster (kısayol tuşuna atanabilir)
+  ctfmon status [--short | --json]      Durum (--short: panel/bar için tek satır)
+
+  ctfmon target                         Mevcut hedefi yazdır
+  ctfmon target -u <IP> [-n <HOST>]...  Hedef IP (ve hostname) ayarla
+  ctfmon target -n <HOST>...            Mevcut hedefe hostname ekle
+  ctfmon target ... --hosts             Ayrıca /etc/hosts'a yaz
+  ctfmon target --history               Son 5 hedef
+  ctfmon target --clear                 Hedefi temizle
+  ctfmon hosts [--remove]               Hedefi /etc/hosts'a yaz / kaydı kaldır (sudo)
+
+  ctfmon config [<ayar> [<değer>|--reset]]  Görünüm ve davranış ayarları
+  ctfmon iface <vpn|local> <ad|auto>    Arayüzü sabitle (ör. tun1, wlp2s0)
+  ctfmon env                            Shell değişkenleri: eval "$(ctfmon env)"
+
+  ctfmon update [--force]               Yeni sürüm varsa güncelle
+  ctfmon uninstall                      Kaldır
+  ctfmon version                        Sürümü göster
 EOF
 }
 
@@ -268,8 +390,11 @@ case "${1:-}" in
     start|overlay) cmd_start ;;
     stop)          cmd_stop ;;
     restart)       cmd_stop; sleep 1; cmd_start ;;
-    status)        cmd_status ;;
+    status)        shift; cmd_status "$@" ;;
+    toggle)        cmd_toggle ;;
     target)        shift; cmd_target "$@" ;;
+    hosts)         shift; cmd_hosts "$@" ;;
+    config)        shift; cmd_config "$@" ;;
     iface)         shift; cmd_iface "$@" ;;
     env)           core env ;;
     update)        shift; cmd_update "$@" ;;

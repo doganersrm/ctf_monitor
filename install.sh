@@ -7,12 +7,13 @@
 #   CTFMON_SKIP_DEPS=1        Paket kontrolünü/kurulumunu atla
 #   CTFMON_NO_START=1         Kurulumdan sonra overlay'i başlatma
 #   CTFMON_NO_AUTOSTART=1     Oturum açılışında otomatik başlatmayı ayarlama
+#   CTFMON_RAW_BASE=<url>     Dosyaların indirileceği adres (test için)
 
 set -euo pipefail
 
 REPO_SLUG="doganersrm/ctf_monitor"
 REF="${CTFMON_REF:-main}"
-RAW_BASE="https://raw.githubusercontent.com/$REPO_SLUG/$REF"
+RAW_BASE="${CTFMON_RAW_BASE:-https://raw.githubusercontent.com/$REPO_SLUG/$REF}"
 
 INSTALL_DIR="$HOME/.ctf-vpn-monitor"
 BIN_DIR="$HOME/.local/bin"
@@ -80,7 +81,7 @@ check_dependencies() {
     echo -e "${YELLOW}📦 Gerekli paketler kontrol ediliyor...${NC}"
     echo ""
 
-    local need_python=0 need_gtk=0 need_notify=0
+    local need_python=0 need_gtk=0 need_notify=0 need_cairo=0
 
     if command -v python3 >/dev/null 2>&1; then
         echo -e "${GREEN}✓ Python3 kurulu${NC}"
@@ -96,6 +97,13 @@ check_dependencies() {
         need_gtk=1
     fi
 
+    if [ "$need_gtk" -eq 0 ] && python3 -c "import cairo; from gi.repository import cairo as _c" >/dev/null 2>&1; then
+        echo -e "${GREEN}✓ python3-gi-cairo kurulu${NC}"
+    else
+        echo -e "${YELLOW}○ python3-gi-cairo bulunamadı (opsiyonel, tıklama geçirgen mod için)${NC}"
+        need_cairo=1
+    fi
+
     if command -v notify-send >/dev/null 2>&1; then
         echo -e "${GREEN}✓ notify-send kurulu${NC}"
     else
@@ -104,7 +112,7 @@ check_dependencies() {
     fi
     echo ""
 
-    if [ $((need_python + need_gtk + need_notify)) -eq 0 ]; then
+    if [ $((need_python + need_gtk + need_notify + need_cairo)) -eq 0 ]; then
         echo -e "${GREEN}✓ Tüm paketler mevcut!${NC}"
         echo ""
         return
@@ -116,28 +124,32 @@ check_dependencies() {
         [ "$need_python" -eq 1 ] && pkgs+=(python3)
         [ "$need_gtk" -eq 1 ] && pkgs+=(python3-gi gir1.2-gtk-3.0)
         [ "$need_notify" -eq 1 ] && pkgs+=(libnotify-bin)
+        [ "$need_cairo" -eq 1 ] && pkgs+=(python3-gi-cairo)
     elif command -v dnf >/dev/null 2>&1; then
         pm="dnf"
         [ "$need_python" -eq 1 ] && pkgs+=(python3)
         [ "$need_gtk" -eq 1 ] && pkgs+=(python3-gobject gtk3)
         [ "$need_notify" -eq 1 ] && pkgs+=(libnotify)
+        [ "$need_cairo" -eq 1 ] && pkgs+=(python3-cairo)
     elif command -v pacman >/dev/null 2>&1; then
         pm="pacman"
         [ "$need_python" -eq 1 ] && pkgs+=(python)
         [ "$need_gtk" -eq 1 ] && pkgs+=(python-gobject gtk3)
         [ "$need_notify" -eq 1 ] && pkgs+=(libnotify)
+        [ "$need_cairo" -eq 1 ] && pkgs+=(python-cairo)
     elif command -v zypper >/dev/null 2>&1; then
         pm="zypper"
         [ "$need_python" -eq 1 ] && pkgs+=(python3)
         [ "$need_gtk" -eq 1 ] && pkgs+=(python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0)
         [ "$need_notify" -eq 1 ] && pkgs+=(libnotify-tools)
+        [ "$need_cairo" -eq 1 ] && pkgs+=(python3-cairo)
     fi
 
     if [ -z "$pm" ]; then
         if [ $((need_python + need_gtk)) -gt 0 ]; then
             die "Paket yöneticisi tanınmadı. Python3 ve PyGObject (GTK3) paketlerini elle kurup tekrar deneyin."
         fi
-        echo -e "${YELLOW}notify-send olmadan devam ediliyor.${NC}"
+        echo -e "${YELLOW}Opsiyonel paketler olmadan devam ediliyor.${NC}"
         echo ""
         return
     fi
@@ -153,7 +165,7 @@ check_dependencies() {
         if [ $((need_python + need_gtk)) -gt 0 ]; then
             die "Paketler kurulamadı."
         fi
-        echo -e "${YELLOW}notify-send kurulamadı, bildirimler olmadan devam ediliyor.${NC}"
+        echo -e "${YELLOW}Opsiyonel paketler kurulamadı, onlarsız devam ediliyor.${NC}"
     }
 
     gtk_available || die "GTK3 Python modülü yüklenemedi."
@@ -286,8 +298,8 @@ EOF
     echo -e "  ${YELLOW}# Komut bulunamazsa yeni terminal aç veya:${NC}"
     echo -e "  ${CYAN}source ~/.bashrc${NC}  # veya source ~/.zshrc"
     echo ""
-    echo -e "  ${YELLOW}# Hedef IP ayarla (overlay anında günceller):${NC}"
-    echo -e "  ${CYAN}ctfmon target -u 10.10.11.202${NC}"
+    echo -e "  ${YELLOW}# Hedef ayarla, hostname'i /etc/hosts'a da yaz:${NC}"
+    echo -e "  ${CYAN}ctfmon target -u 10.10.11.202 -n box.htb --hosts${NC}"
     echo ""
     echo -e "  ${YELLOW}# IP'leri shell değişkeni yap (\$LHOST, \$TARGET, \$IP):${NC}"
     echo -e "  ${CYAN}eval \"\$(ctfmon env)\"${NC}"

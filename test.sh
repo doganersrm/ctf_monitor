@@ -64,7 +64,7 @@ check "geçersiz IP reddedilir" bash -c '! "$1" target -u 999.1.1.1' _ "$CTFMON"
 check "JSON enjeksiyonu reddedilir" bash -c '! "$1" target -u "1.2.3.4\", \"x\": \"y"' _ "$CTFMON"
 check "red sonrası eski hedef korunur" bash -c '[ "$("$1" target)" = "10.10.11.202" ]' _ "$CTFMON"
 check "iface vpn tun1" "$CTFMON" iface vpn tun1
-check "iface ayarı hedefi silmez" python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d=={'target_ip':'10.10.11.202','vpn_interface':'tun1'}, d" "$CFG"
+check "iface ayarı hedefi silmez" python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['target_ip']=='10.10.11.202' and d['vpn_interface']=='tun1', d" "$CFG"
 check "iface vpn auto" "$CTFMON" iface vpn auto
 check "geçersiz arayüz adı reddedilir" bash -c '! "$1" iface vpn "a;b"' _ "$CTFMON"
 check "env TARGET/IP üretir" bash -c 'eval "$("$1" env)" && [ "$TARGET" = "10.10.11.202" ] && [ "$IP" = "$TARGET" ]' _ "$CTFMON"
@@ -73,6 +73,32 @@ check "target --clear" "$CTFMON" target --clear
 check "temizlenince target hata döner" bash -c '! "$1" target' _ "$CTFMON"
 check "grafik oturum yokken start hata verir" bash -c '! "$1" start' _ "$CTFMON"
 check "stop (çalışmıyorken) sorunsuz" "$CTFMON" stop
+check "toggle overlay yokken hata döner" bash -c '! "$1" toggle' _ "$CTFMON"
+echo ""
+
+echo "4️⃣ b Hostname, geçmiş, hosts, config"
+HOSTS="$SANDBOX/hosts"
+printf '127.0.0.1\tlocalhost\n10.0.0.5 old.htb\n' > "$HOSTS"
+export CTFMON_HOSTS_FILE="$HOSTS"
+check "target -u IP -n HOST" "$CTFMON" target -u 10.10.11.202 -n box.htb
+check "target -n alt alan adı ekler" "$CTFMON" target -n dev.box.htb
+check "hostname'ler kaydedildi" bash -c '[ "$("$1" target | tail -1)" = "box.htb dev.box.htb" ]' _ "$CTFMON"
+check "geçersiz hostname reddedilir" bash -c '! "$1" target -n "a b"' _ "$CTFMON"
+check "hosts kaydı eklenir" bash -c '"$1" hosts && grep -q "^10.10.11.202	box.htb dev.box.htb	# ctfmon$" "$2" && grep -q "old.htb" "$2"' _ "$CTFMON" "$HOSTS"
+check "hosts yedeği alındı" test -f "$HOSTS.ctfmon.bak"
+check "hosts tekrar çalışınca kopya oluşmaz" bash -c '"$1" hosts && [ "$(grep -c "# ctfmon" "$2")" = 1 ]' _ "$CTFMON" "$HOSTS"
+check "yeni hedef + --hosts eski kaydı değiştirir" bash -c '"$1" target -u 10.10.11.50 -n two.htb --hosts && grep -q "^10.10.11.50	two.htb" "$2" && ! grep -q box.htb "$2"' _ "$CTFMON" "$HOSTS"
+check "geçmiş iki hedefi listeler" bash -c '"$1" target --history | grep -q "10.10.11.202  box.htb dev.box.htb"' _ "$CTFMON"
+check "geçmişteki hedefe dönünce hostname'ler gelir" bash -c '"$1" target -u 10.10.11.202 >/dev/null && "$1" target | grep -q box.htb' _ "$CTFMON"
+check "env DOMAIN üretir" bash -c 'eval "$("$1" env)" && [ "$DOMAIN" = "box.htb" ]' _ "$CTFMON"
+check "status --short" bash -c '"$1" status --short | grep -q "| T box.htb 10.10.11.202$"' _ "$CTFMON"
+check "status --json geçerli JSON" bash -c '"$1" status --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"names\"]==[\"box.htb\",\"dev.box.htb\"] and \"reachable\" in d"' _ "$CTFMON"
+check "hosts --remove yalnızca ctfmon satırını siler" bash -c '"$1" hosts --remove && [ "$(cat "$2")" = "$(printf "127.0.0.1\tlocalhost\n10.0.0.5 old.htb")" ]' _ "$CTFMON" "$HOSTS"
+unset CTFMON_HOSTS_FILE
+check "config listesi" bash -c '"$1" config | grep -q "^font_size"' _ "$CTFMON"
+check "config değer ayarlar" bash -c '"$1" config position bottom-right && [ "$("$1" config position)" = bottom-right ]' _ "$CTFMON"
+check "config geçersiz değeri reddeder" bash -c '! "$1" config font_size 99 && ! "$1" config position middle && ! "$1" config nope 1' _ "$CTFMON"
+check "config --reset" bash -c '"$1" config position --reset >/dev/null && [ "$("$1" config position)" = top-center ]' _ "$CTFMON"
 check "version" bash -c '[ "$("$1" version)" = "$(cat VERSION)" ]' _ "$CTFMON"
 check "bilinmeyen komut hata döner" bash -c '! "$1" foo' _ "$CTFMON"
 echo ""
